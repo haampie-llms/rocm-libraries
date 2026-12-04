@@ -32,6 +32,7 @@ import time
 from joblib import Parallel, delayed
 from joblib import cpu_count as lokyCpuCount
 
+from .Jobserver import inJobSlot, jobLimit, jobSlots
 from .Utilities import printWarning, tqdm
 
 # All pools started concurrently by one machine's pytest-xdist workers together use at most this
@@ -253,6 +254,9 @@ def CPUThreadCount(enable=True):
     if not enable:
         return 1
     budget = poolSizeBudget()
+    if jobSlots() is not None and jobLimit():
+        # More processes than make's job slots would only wait for a slot.
+        budget = min(budget, jobLimit())
     cpuThreads = globalParameters["CpuThreads"]
     if cpuThreads == -1:
         return budget
@@ -358,7 +362,7 @@ def ParallelMap(function, objects, message="", enable=True, method=None, maxTask
     if method:
         mapFunc = method(pool)
 
-    objects = zip(itertools.repeat(function), objects)
+    objects = zip(itertools.repeat(inJobSlot(function)), objects)
     function = apply_print_exception
 
     countMessage = ""
@@ -392,6 +396,7 @@ def ParallelMapReturnAsGenerator(function, objects, message="", enable=True, mul
         callFunc = lambda args: function(*args) if multiArg else lambda args: function(args)
         return [callFunc(args) for args in tqdm(objects, message)]
 
+    function = inJobSlot(function)
     with concurrent.futures.ProcessPoolExecutor(max_workers=threadCount) as executor:
         resultFutures = (executor.submit(function, *arg if multiArg else arg) for arg in objects)
         for result in concurrent.futures.as_completed(resultFutures):
@@ -441,6 +446,7 @@ def ParallelMap2(
 
     pcall = pcallWithGlobalParamsMultiArg if multiArg else pcallWithGlobalParamsSingleArg
     pargs = zip(objects, itertools.repeat(globalParameters))
+    function = inJobSlot(function)
 
     if joblibParallelSupportsGenerator():
         rv = Parallel(n_jobs=threadCount, timeout=99999, return_as=return_as)(
